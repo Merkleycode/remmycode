@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f1a">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<title>Location Sharing</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --him: #4f9dff;
+  --her: #ff6fae;
+  --text: #f3f5fb;
+  --muted: #aab3c8;
+  --edge: 12px;
+  --top: calc(env(safe-area-inset-top) + var(--edge));
+  --right: calc(env(safe-area-inset-right) + var(--edge));
+  --bottom: max(30px, env(safe-area-inset-bottom));
+  --left: calc(env(safe-area-inset-left) + var(--edge));
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; overflow: hidden; background: #0b0f1a; color: var(--text); font: 16px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid rgba(255, 255, 255, .16); border-radius: 12px; background: rgba(255, 255, 255, .1); min-height: 44px; padding: 0 16px; font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--him); outline-offset: 2px; }
+.glass { background: rgba(18, 24, 40, .68); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); border: 1px solid rgba(255, 255, 255, .13); border-radius: 20px; box-shadow: 0 10px 34px rgba(0, 0, 0, .4); }
+.screen { position: fixed; inset: 0; display: grid; place-items: center; padding: var(--top) var(--right) var(--bottom) var(--left); background: radial-gradient(circle at 20% 15%, #1d3263, transparent 48%), radial-gradient(circle at 85% 85%, #55224a, transparent 48%), #0b0f1a; }
+#login { width: 100%; max-width: 360px; padding: 26px; display: grid; gap: 14px; }
+#login h1 { font-size: 22px; }
+#login label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
+#login input { width: 100%; height: 48px; padding: 0 14px; font-size: 16px; color: var(--text); background: rgba(0, 0, 0, .28); border: 1px solid rgba(255, 255, 255, .16); border-radius: 12px; }
+#login button { min-height: 48px; background: #2368c9; }
+#login-error { color: #ffaaa5; font-size: 14px; }
+#map { width: 100%; height: 100vh; height: 100dvh; background: #0b0f1a; }
+header, footer { position: fixed; left: var(--left); right: var(--right); max-width: 520px; margin: 0 auto; }
+header { top: var(--top); }
+footer { bottom: var(--bottom); padding: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 16px; }
+.bar button { min-height: 44px; padding: 0 12px; font-size: 13px; }
+#status { margin-top: 8px; padding: 10px 16px; font-size: 14px; white-space: pre-line; }
+.person { min-height: 58px; padding: 8px 12px; text-align: left; }
+.person span { display: block; }
+.person .name::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: var(--color); }
+.person .detail { font-size: 13px; font-weight: 400; color: var(--muted); }
+#midpoint { grid-column: 1 / -1; }
+.pin { padding: 7px 14px; border-radius: 999px; border: 2px solid #fff; background: var(--color); color: #0b0f1a; font: 700 15px system-ui, sans-serif; box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
+.place { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 9px; border-radius: 9px; background: #171e31; border: 1px solid rgba(255, 255, 255, .3); color: #fff; font: 600 12px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<div id="loading" class="screen"><p id="loading-text" role="status">Loading…</p></div>
+
+<main id="login-screen" class="screen" hidden>
+  <form id="login" class="glass">
+    <h1>Sign in</h1>
+    <label>Email<input id="email" type="email" autocomplete="username" required></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+    <p id="login-error" role="alert" hidden></p>
+    <button id="sign-in">Sign in</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <div id="map"></div>
+  <header>
+    <div class="bar glass">
+      <strong id="me"></strong>
+      <button id="sign-out" type="button">Sign out</button>
+    </div>
+    <p id="status" class="glass" role="status" hidden></p>
+  </header>
+  <footer id="people" class="glass">
+    <button id="midpoint" type="button" disabled>Midpoint</button>
+  </footer>
+</div>
+
+<script type="module" onerror="document.getElementById('loading-text').textContent = 'Could not load the app. Check your connection and reload.'">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getDatabase, onValue, ref, serverTimestamp, set } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_AUTH_DOMAIN",
+  databaseURL: "YOUR_DATABASE_URL",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_STORAGE_BUCKET",
+  messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
+const GOOGLE_MAPS_API_KEY = "YOUR_GOOGLE_MAPS_API_KEY";
+const GOOGLE_MAP_ID = "DEMO_MAP_ID";
+
+const PARTNER_MAP = {
+  'zFCnnLGBY5Pkghfcd9dDsooo2pr2': 'Him',
+  '8DO5hIri0HTbyM7yE0jZ05XaMYC3': 'Her'
+};
+
+const UIDS = Object.keys(PARTNER_MAP);
+const PAIR_ID = [...UIDS].sort().join("_");
+const COLORS = { Him: "var(--him)", Her: "var(--her)" };
+const GEO_OPTIONS = { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 };
+const PUBLISH_INTERVAL = 5000;
+const REFRESH_INTERVAL = 30000;
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const $ = (id) => document.getElementById(id);
+
+const messages = { map: "", net: "", geo: "", data: "", places: "" };
+const locations = {};
+const markers = {};
+const cards = {};
+let database;
+let myUid = null;
+let map = null;
+let mapLoading = null;
+let watchId = null;
+let ticker = null;
+let connected = false;
+let clockOffset = 0;
+let lastPublished = 0;
+let framedCount = 0;
+let battery = null;
+let unsubscribers = [];
+let midpointMarkers = [];
+
+function show(id) {
+  for (const screen of ["loading", "login-screen", "app"]) $(screen).hidden = screen !== id;
+}
+
+function setMessage(key, text) {
+  messages[key] = text;
+  const combined = Object.values(messages).filter(Boolean).join("\n");
+  if ($("status").textContent !== combined) $("status").textContent = combined;
+  $("status").hidden = !combined;
+}
+
+function showLoginError(text) {
+  $("login-error").textContent = text;
+  $("login-error").hidden = !text;
+}
+
+function loginErrorText(code) {
+  if (code === "auth/network-request-failed") return "No connection. Try again when you are online.";
+  if (code === "auth/too-many-requests") return "Too many attempts. Wait a few minutes and try again.";
+  if (["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found", "auth/invalid-email"].includes(code)) return "Incorrect email or password.";
+  return "Sign-in failed. Check the app configuration.";
+}
+
+function relativeTime(timestamp) {
+  const minutes = Math.floor((Date.now() + clockOffset - timestamp) / 60000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} hr ago`;
+  return `${Math.floor(minutes / 1440)} d ago`;
+}
+
+function buildCards() {
+  for (const uid of UIDS) {
+    const name = PARTNER_MAP[uid];
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "person";
+    card.style.setProperty("--color", COLORS[name]);
+    const title = document.createElement("span");
+    title.className = "name";
+    title.textContent = name;
+    const detail = document.createElement("span");
+    detail.className = "detail";
+    card.append(title, detail);
+    card.addEventListener("click", () => {
+      if (map && locations[uid]) map.panTo(pointOf(uid));
+    });
+    $("people").insertBefore(card, $("midpoint"));
+    cards[uid] = { card, detail };
+  }
+}
+
+function renderCards() {
+  for (const uid of UIDS) {
+    const location = locations[uid];
+    cards[uid].card.disabled = !location;
+    cards[uid].detail.textContent = location
+      ? [relativeTime(location.updatedAt), location.battery == null ? "" : `${location.battery}%`].filter(Boolean).join(" · ")
+      : "No location yet";
+  }
+  if (!midpointMarkers.length) $("midpoint").disabled = !map || !UIDS.every((uid) => locations[uid]);
+}
+
+const pointOf = (uid) => ({ lat: locations[uid].lat, lng: locations[uid].lng });
+
+function createMarker(position, className, text, color) {
+  const content = document.createElement("div");
+  content.className = className;
+  content.textContent = text;
+  if (color) content.style.setProperty("--color", color);
+  return new google.maps.marker.AdvancedMarkerElement({ map, position, content, title: text });
+}
+
+function glide(entry, target) {
+  cancelAnimationFrame(entry.frame);
+  const from = entry.position;
+  const start = performance.now();
+  const step = (now) => {
+    const progress = Math.min(Math.max((now - start) / 1000, 0), 1);
+    const eased = 1 - (1 - progress) ** 3;
+    entry.position = {
+      lat: from.lat + (target.lat - from.lat) * eased,
+      lng: from.lng + (target.lng - from.lng) * eased
+    };
+    entry.marker.position = entry.position;
+    if (progress < 1) entry.frame = requestAnimationFrame(step);
+  };
+  entry.frame = requestAnimationFrame(step);
+}
+
+function renderMarkers() {
+  if (!map) return;
+  const present = UIDS.filter((uid) => locations[uid]);
+  for (const uid of present) {
+    const target = pointOf(uid);
+    if (markers[uid]) {
+      glide(markers[uid], target);
+    } else {
+      const name = PARTNER_MAP[uid];
+      markers[uid] = { marker: createMarker(target, "pin", name, COLORS[name]), position: target, frame: 0 };
+    }
+  }
+  if (present.length > framedCount) {
+    framedCount = present.length;
+    if (present.length === 1) {
+      map.setCenter(pointOf(present[0]));
+      map.setZoom(15);
+    } else {
+      const bounds = new google.maps.LatLngBounds();
+      present.forEach((uid) => bounds.extend(pointOf(uid)));
+      map.fitBounds(bounds, { top: 130, right: 60, bottom: 220, left: 60 });
+    }
+  }
+}
+
+function loadMapsScript() {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    window.onMapsReady = resolve;
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}&v=weekly&loading=async&libraries=marker,geometry,places&callback=onMapsReady`;
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("Maps script failed"));
+    };
+    document.head.append(script);
+  });
+}
+
+async function ensureMap() {
+  if (map || mapLoading) return;
+  setMessage("map", "Loading map…");
+  mapLoading = (async () => {
+    await loadMapsScript();
+    await Promise.all(["maps", "marker", "geometry", "places"].map((name) => google.maps.importLibrary(name)));
+    map = new google.maps.Map($("map"), {
+      center: { lat: 0, lng: 0 },
+      zoom: 2,
+      maxZoom: 18,
+      mapId: GOOGLE_MAP_ID,
+      colorScheme: "DARK",
+      disableDefaultUI: true,
+      gestureHandling: "greedy"
+    });
+  })();
+  try {
+    await mapLoading;
+    if (messages.map === "Loading map…") setMessage("map", "");
+    renderMarkers();
+    renderCards();
+  } catch {
+    setMessage("map", "The map could not load. Check your connection and reload.");
+  } finally {
+    mapLoading = null;
+  }
+}
+
+window.gm_authFailure = () => setMessage("map", "Google Maps rejected the API key.");
+
+async function publish(position) {
+  if (!myUid) return;
+  setMessage("geo", "");
+  if (!connected || Date.now() - lastPublished < PUBLISH_INTERVAL) return;
+  lastPublished = Date.now();
+  try {
+    await set(ref(database, `locations/${PAIR_ID}/${myUid}`), {
+      lat: position.coords.latitude,
+      lng: position.coords.longitude,
+      accuracy: position.coords.accuracy,
+      battery: battery ? Math.round(battery.level * 100) : null,
+      updatedAt: serverTimestamp()
+    });
+    if (myUid) setMessage("data", "");
+  } catch {
+    if (myUid) setMessage("data", "Your location could not be shared.");
+  }
+}
+
+function onGeoError(error) {
+  if (!myUid) return;
+  setMessage("geo", error.code === 1
+    ? "Location access is off. Allow it for this site in your browser settings, then reload."
+    : "Finding your location…");
+}
+
+function requestPosition() {
+  if (myUid && navigator.geolocation) navigator.geolocation.getCurrentPosition(publish, onGeoError, GEO_OPTIONS);
+}
+
+function startSession(user) {
+  stopSession();
+  myUid = user.uid;
+  $("me").textContent = PARTNER_MAP[myUid];
+  show("app");
+  renderCards();
+  database = getDatabase(app);
+
+  let everConnected = false;
+  setMessage("net", navigator.onLine ? "Connecting…" : "Offline. Waiting for a connection.");
+  unsubscribers.push(
+    onValue(ref(database, ".info/connected"), (snapshot) => {
+      connected = snapshot.val() === true;
+      if (connected) {
+        everConnected = true;
+        setMessage("net", "");
+        ensureMap();
+        requestPosition();
+      } else if (everConnected) {
+        setMessage("net", "Offline. Showing last known locations.");
+      }
+    }),
+    onValue(ref(database, ".info/serverTimeOffset"), (snapshot) => {
+      clockOffset = snapshot.val() || 0;
+      renderCards();
+    })
+  );
+  for (const uid of UIDS) {
+    unsubscribers.push(onValue(ref(database, `locations/${PAIR_ID}/${uid}`), (snapshot) => {
+      if (!snapshot.exists()) return;
+      locations[uid] = snapshot.val();
+      renderMarkers();
+      renderCards();
+    }, () => setMessage("data", "Locations could not be loaded.")));
+  }
+
+  if (navigator.geolocation) {
+    setMessage("geo", "Finding your location…");
+    watchId = navigator.geolocation.watchPosition(publish, onGeoError, GEO_OPTIONS);
+  } else {
+    setMessage("geo", "This browser does not support location.");
+  }
+  ticker = setInterval(() => {
+    renderCards();
+    requestPosition();
+  }, REFRESH_INTERVAL);
+  ensureMap();
+}
+
+function clearMidpoint() {
+  midpointMarkers.forEach((marker) => { marker.map = null; });
+  midpointMarkers = [];
+  $("midpoint").textContent = "Midpoint";
+  setMessage("places", "");
+}
+
+function stopSession() {
+  myUid = null;
+  unsubscribers.forEach((unsubscribe) => unsubscribe());
+  unsubscribers = [];
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  clearInterval(ticker);
+  connected = false;
+  lastPublished = 0;
+  framedCount = 0;
+  clearMidpoint();
+  for (const uid of UIDS) {
+    if (markers[uid]) {
+      cancelAnimationFrame(markers[uid].frame);
+      markers[uid].marker.map = null;
+    }
+    delete markers[uid];
+    delete locations[uid];
+  }
+  for (const key of ["net", "geo", "data"]) setMessage(key, "");
+}
+
+async function toggleMidpoint() {
+  if (midpointMarkers.length) {
+    clearMidpoint();
+    renderCards();
+    return;
+  }
+  const session = myUid;
+  const [from, to] = UIDS.map((uid) => new google.maps.LatLng(pointOf(uid)));
+  const center = google.maps.geometry.spherical.interpolate(from, to, 0.5);
+  const midpointMarker = createMarker(center, "place", "Midpoint");
+  midpointMarkers = [midpointMarker];
+  $("midpoint").textContent = "Clear midpoint";
+  map.panTo(center);
+  map.setZoom(14);
+  setMessage("places", "Finding places nearby…");
+  const isCurrent = () => myUid === session && midpointMarkers[0] === midpointMarker;
+  try {
+    const { places } = await google.maps.places.Place.searchNearby({
+      fields: ["displayName", "location"],
+      locationRestriction: { center, radius: 1500 },
+      includedPrimaryTypes: ["restaurant", "cafe"],
+      maxResultCount: 5
+    });
+    if (!isCurrent()) return;
+    midpointMarkers.push(...places.map((place) => createMarker(place.location, "place", place.displayName)));
+    setMessage("places", places.length ? "" : "No restaurants or cafes near the midpoint.");
+  } catch {
+    if (isCurrent()) setMessage("places", "Nearby places are unavailable.");
+  }
+}
+
+$("login").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showLoginError("");
+  $("sign-in").disabled = true;
+  $("sign-in").textContent = "Signing in…";
+  try {
+    await signInWithEmailAndPassword(auth, $("email").value.trim(), $("password").value);
+  } catch (error) {
+    showLoginError(loginErrorText(error.code));
+  } finally {
+    $("password").value = "";
+    $("sign-in").disabled = false;
+    $("sign-in").textContent = "Sign in";
+  }
+});
+
+$("sign-out").addEventListener("click", () => {
+  stopSession();
+  signOut(auth);
+});
+$("midpoint").addEventListener("click", toggleMidpoint);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  renderCards();
+  requestPosition();
+});
+
+if (navigator.getBattery) navigator.getBattery().then((manager) => { battery = manager; }).catch(() => {});
+
+buildCards();
+
+onAuthStateChanged(auth, (user) => {
+  if (user && Object.hasOwn(PARTNER_MAP, user.uid)) {
+    showLoginError("");
+    startSession(user);
+    return;
+  }
+  stopSession();
+  show("login-screen");
+  if (user) {
+    showLoginError("This account is not authorized.");
+    signOut(auth);
+  }
+});
+</script>
+</body>
+</html>
