@@ -11,23 +11,38 @@ npm install --prefix "$DIR/.tools" --no-audit --no-fund --loglevel=error --omit=
 firebase="$DIR/.tools/node_modules/.bin/firebase"
 
 "$firebase" login --no-localhost
-"$firebase" projects:list
-read -rp "Project ID (from the list above): " project
+project=$("$firebase" projects:list --json | node -e '
+const { result } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const matches = result.filter((p) => /remmycode/i.test(p.projectId + " " + p.displayName));
+if (matches.length === 1) console.log(matches[0].projectId);
+')
+if [ -z "$project" ]; then
+  "$firebase" projects:list
+  read -rp "Project ID (from the list above): " project
+fi
+echo "Using Firebase project: $project"
 [ -n "${MAPS_KEY:-}" ] || read -rp "Google Maps API key: " MAPS_KEY
-read -rp "Realtime Database URL (press Enter to detect it): " DATABASE_URL
-export MAPS_KEY DATABASE_URL
+export MAPS_KEY
 
 "$firebase" apps:sdkconfig WEB --project "$project" --json > sdkconfig.json || {
   cat sdkconfig.json
   echo "Could not read the config. The project needs exactly one web app."
   exit 1
 }
+DATABASE_URL=$("$firebase" database:instances:list --project "$project" --json 2>/dev/null | node -e '
+const { result } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+if (result.length === 1) console.log(result[0].databaseUrl);
+' 2>/dev/null) || DATABASE_URL=""
+if [ -z "$DATABASE_URL" ] && ! grep -q '"databaseURL"' sdkconfig.json; then
+  read -rp "Realtime Database URL: " DATABASE_URL
+fi
+export DATABASE_URL
 curl -fsSL "$(source_url remmycode)" -o template.html 2>/dev/null || curl -fsSL "$(source_url reemycode)" -o template.html
 
 node - <<'JS'
 const fs = require("fs");
 const config = JSON.parse(fs.readFileSync("sdkconfig.json", "utf8")).result.sdkConfig;
-config.databaseURL = process.env.DATABASE_URL.trim() || config.databaseURL;
+config.databaseURL = config.databaseURL || process.env.DATABASE_URL.trim();
 const mapsKey = process.env.MAPS_KEY.trim();
 const keys = ["apiKey", "authDomain", "databaseURL", "projectId", "storageBucket", "messagingSenderId", "appId"];
 const missing = keys.filter((key) => !config[key] && key !== "storageBucket");
@@ -49,6 +64,4 @@ fs.writeFileSync("public/index.html", html);
 JS
 
 echo '{ "hosting": { "public": "public" } }' > firebase.json
-read -rp "Publish to $project, replacing any site already there? (y/n) " answer
-[ "$answer" = "y" ] || { echo "Nothing deployed."; exit 0; }
 "$firebase" deploy --only hosting --project "$project"
