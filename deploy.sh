@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SOURCE_URL="https://raw.githubusercontent.com/Merkleycode/reemycode/claude/practical-galileo-foza7q/index.html"
+source_url() { echo "https://raw.githubusercontent.com/Merkleycode/$1/claude/practical-galileo-foza7q/index.html"; }
 DIR="$HOME/location-app"
 mkdir -p "$DIR/public"
 cd "$DIR"
@@ -22,7 +22,7 @@ export MAPS_KEY DATABASE_URL
   echo "Could not read the config. The project needs exactly one web app."
   exit 1
 }
-curl -fsSL "$SOURCE_URL" -o template.html
+curl -fsSL "$(source_url remmycode)" -o template.html 2>/dev/null || curl -fsSL "$(source_url reemycode)" -o template.html
 
 node - <<'JS'
 const fs = require("fs");
