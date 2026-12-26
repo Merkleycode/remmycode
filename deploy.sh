@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE_URL="https://raw.githubusercontent.com/Merkleycode/reemycode/claude/practical-galileo-foza7q/index.html"
+DIR="$HOME/location-app"
+mkdir -p "$DIR/public"
+cd "$DIR"
+
+echo "Installing the Firebase CLI (about a minute)..."
+npm install --prefix "$DIR/.tools" --no-audit --no-fund --loglevel=error firebase-tools@13
+firebase="$DIR/.tools/node_modules/.bin/firebase"
+
+"$firebase" login --no-localhost
+"$firebase" projects:list
+read -rp "Project ID (from the list above): " project
+read -rp "Google Maps API key: " MAPS_KEY
+read -rp "Realtime Database URL (press Enter to detect it): " DATABASE_URL
+export MAPS_KEY DATABASE_URL
+
+"$firebase" apps:sdkconfig WEB --project "$project" --json > sdkconfig.json || {
+  cat sdkconfig.json
+  echo "Could not read the config. The project needs exactly one web app."
+  exit 1
+}
+curl -fsSL "$SOURCE_URL" -o template.html
+
+node - <<'JS'
+const fs = require("fs");
+const config = JSON.parse(fs.readFileSync("sdkconfig.json", "utf8")).result.sdkConfig;
+config.databaseURL = process.env.DATABASE_URL.trim() || config.databaseURL;
+const mapsKey = process.env.MAPS_KEY.trim();
+const keys = ["apiKey", "authDomain", "databaseURL", "projectId", "storageBucket", "messagingSenderId", "appId"];
+const missing = keys.filter((key) => !config[key] && key !== "storageBucket");
+if (!mapsKey) missing.push("Google Maps API key");
+if (missing.length) {
+  console.error("Stopped, nothing deployed. Missing: " + missing.join(", "));
+  process.exit(1);
+}
+let html = fs.readFileSync("template.html", "utf8");
+for (const key of keys) {
+  html = html.replace(new RegExp(`(\\b${key}: )"YOUR_[A-Z_]+"`), (_, name) => name + JSON.stringify(config[key] || ""));
+}
+html = html.replace('"YOUR_GOOGLE_MAPS_API_KEY"', () => JSON.stringify(mapsKey));
+if (html.includes("YOUR_")) {
+  console.error("Stopped, nothing deployed. A placeholder was not filled in.");
+  process.exit(1);
+}
+fs.writeFileSync("public/index.html", html);
+JS
+
+echo '{ "hosting": { "public": "public" } }' > firebase.json
+read -rp "Publish to $project, replacing any site already there? (y/n) " answer
+[ "$answer" = "y" ] || { echo "Nothing deployed."; exit 0; }
+"$firebase" deploy --only hosting --project "$project"
