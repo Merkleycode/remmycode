@@ -8,6 +8,7 @@
 <meta name="robots" content="noindex">
 <title>Location Sharing</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>
 :root {
   --him: #4f9dff;
@@ -35,7 +36,10 @@ button:disabled { opacity: .45; cursor: default; }
 #login input { width: 100%; height: 48px; padding: 0 14px; font-size: 16px; color: var(--text); background: rgba(0, 0, 0, .28); border: 1px solid rgba(255, 255, 255, .16); border-radius: 12px; }
 #login button { min-height: 48px; background: #2368c9; }
 #login-error { color: #ffaaa5; font-size: 14px; }
-#map { width: 100%; height: 100vh; height: 100dvh; background: #0b0f1a; }
+#map { width: 100%; height: 100vh; height: 100dvh; background: #0b0f1a; isolation: isolate; }
+#map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+#map .leaflet-control-attribution { background: rgba(11, 15, 26, .75); color: var(--muted); }
+#map .leaflet-control-attribution a { color: var(--text); }
 header, footer { position: fixed; left: var(--left); right: var(--right); max-width: 520px; margin: 0 auto; }
 header { top: var(--top); }
 footer { bottom: var(--bottom); padding: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -47,8 +51,9 @@ footer { bottom: var(--bottom); padding: 10px; display: grid; grid-template-colu
 .person .name::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; background: var(--color); }
 .person .detail { font-size: 13px; font-weight: 400; color: var(--muted); }
 #midpoint { grid-column: 1 / -1; }
+.pin, .place { width: max-content; transform: translate(-50%, -100%); }
 .pin { padding: 7px 14px; border-radius: 999px; border: 2px solid #fff; background: var(--color); color: #0b0f1a; font: 700 15px system-ui, sans-serif; box-shadow: 0 4px 14px rgba(0, 0, 0, .5); }
-.place { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 9px; border-radius: 9px; background: #171e31; border: 1px solid rgba(255, 255, 255, .3); color: #fff; font: 600 12px system-ui, sans-serif; }
+.place { padding: 4px 9px; border-radius: 9px; background: #171e31; border: 1px solid rgba(255, 255, 255, .3); color: #fff; font: 600 12px system-ui, sans-serif; }
 </style>
 </head>
 <body>
@@ -92,8 +97,8 @@ const firebaseConfig = {
   messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
   appId: "YOUR_APP_ID"
 };
-const GOOGLE_MAPS_API_KEY = "YOUR_GOOGLE_MAPS_API_KEY";
-const GOOGLE_MAP_ID = "DEMO_MAP_ID";
+const LEAFLET_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+const LEAFLET_INTEGRITY = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";
 
 const PARTNER_MAP = {
   'zFCnnLGBY5Pkghfcd9dDsooo2pr2': 'Him',
@@ -111,7 +116,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const $ = (id) => document.getElementById(id);
 
-const messages = { map: "", net: "", geo: "", data: "", places: "" };
+const messages = { map: "", net: "", geo: "", data: "" };
 const locations = {};
 const markers = {};
 const cards = {};
@@ -127,7 +132,7 @@ let lastPublished = 0;
 let framedCount = 0;
 let battery = null;
 let unsubscribers = [];
-let midpointMarkers = [];
+let midpointMarker = null;
 
 function show(id) {
   for (const screen of ["loading", "login-screen", "app"]) $(screen).hidden = screen !== id;
@@ -189,7 +194,7 @@ function renderCards() {
       ? [relativeTime(location.updatedAt), location.battery == null ? "" : `${location.battery}%`].filter(Boolean).join(" · ")
       : "No location yet";
   }
-  if (!midpointMarkers.length) $("midpoint").disabled = !map || !UIDS.every((uid) => locations[uid]);
+  if (!midpointMarker) $("midpoint").disabled = !map || !UIDS.every((uid) => locations[uid]);
 }
 
 const pointOf = (uid) => ({ lat: locations[uid].lat, lng: locations[uid].lng });
@@ -199,7 +204,8 @@ function createMarker(position, className, text, color) {
   content.className = className;
   content.textContent = text;
   if (color) content.style.setProperty("--color", color);
-  return new google.maps.marker.AdvancedMarkerElement({ map, position, content, title: text });
+  const icon = L.divIcon({ className: "", html: content, iconSize: [0, 0] });
+  return L.marker(position, { icon, title: text, interactive: false }).addTo(map);
 }
 
 function glide(entry, target) {
@@ -213,7 +219,7 @@ function glide(entry, target) {
       lat: from.lat + (target.lat - from.lat) * eased,
       lng: from.lng + (target.lng - from.lng) * eased
     };
-    entry.marker.position = entry.position;
+    entry.marker.setLatLng(entry.position);
     if (progress < 1) entry.frame = requestAnimationFrame(step);
   };
   entry.frame = requestAnimationFrame(step);
@@ -234,12 +240,9 @@ function renderMarkers() {
   if (present.length > framedCount) {
     framedCount = present.length;
     if (present.length === 1) {
-      map.setCenter(pointOf(present[0]));
-      map.setZoom(15);
+      map.setView(pointOf(present[0]), 15);
     } else {
-      const bounds = new google.maps.LatLngBounds();
-      present.forEach((uid) => bounds.extend(pointOf(uid)));
-      map.fitBounds(bounds, { top: 130, right: 60, bottom: 220, left: 60 });
+      map.fitBounds(L.latLngBounds(present.map(pointOf)), { paddingTopLeft: [60, 130], paddingBottomRight: [60, 220] });
     }
   }
 }
@@ -247,11 +250,13 @@ function renderMarkers() {
 function loadMapsScript() {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    window.onMapsReady = resolve;
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}&v=weekly&loading=async&libraries=marker,geometry,places&callback=onMapsReady`;
+    script.src = LEAFLET_URL;
+    script.integrity = LEAFLET_INTEGRITY;
+    script.crossOrigin = "";
+    script.onload = resolve;
     script.onerror = () => {
       script.remove();
-      reject(new Error("Maps script failed"));
+      reject(new Error("Map script failed"));
     };
     document.head.append(script);
   });
@@ -262,20 +267,15 @@ async function ensureMap() {
   setMessage("map", "Loading map…");
   mapLoading = (async () => {
     await loadMapsScript();
-    await Promise.all(["maps", "marker", "geometry", "places"].map((name) => google.maps.importLibrary(name)));
-    map = new google.maps.Map($("map"), {
-      center: { lat: 0, lng: 0 },
-      zoom: 2,
-      maxZoom: 18,
-      mapId: GOOGLE_MAP_ID,
-      colorScheme: "DARK",
-      disableDefaultUI: true,
-      gestureHandling: "greedy"
-    });
+    map = L.map($("map"), { center: [0, 0], zoom: 2, maxZoom: 18, zoomControl: false });
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
   })();
   try {
     await mapLoading;
-    if (messages.map === "Loading map…") setMessage("map", "");
+    setMessage("map", "");
     renderMarkers();
     renderCards();
   } catch {
@@ -284,12 +284,6 @@ async function ensureMap() {
     mapLoading = null;
   }
 }
-
-window.gm_authFailure = () => {
-  map = null;
-  renderCards();
-  setMessage("map", "Google Maps rejected the API key.");
-};
 
 async function publish(position) {
   if (!myUid) return;
@@ -326,6 +320,7 @@ function startSession(user) {
   myUid = user.uid;
   $("me").textContent = PARTNER_MAP[myUid];
   show("app");
+  if (map) map.invalidateSize();
   renderCards();
   database = getDatabase(app);
 
@@ -371,10 +366,9 @@ function startSession(user) {
 }
 
 function clearMidpoint() {
-  midpointMarkers.forEach((marker) => { marker.map = null; });
-  midpointMarkers = [];
+  if (midpointMarker) midpointMarker.remove();
+  midpointMarker = null;
   $("midpoint").textContent = "Midpoint";
-  setMessage("places", "");
 }
 
 function stopSession() {
@@ -391,7 +385,7 @@ function stopSession() {
   for (const uid of UIDS) {
     if (markers[uid]) {
       cancelAnimationFrame(markers[uid].frame);
-      markers[uid].marker.map = null;
+      markers[uid].marker.remove();
     }
     delete markers[uid];
     delete locations[uid];
@@ -399,35 +393,28 @@ function stopSession() {
   for (const key of ["net", "geo", "data"]) setMessage(key, "");
 }
 
-async function toggleMidpoint() {
-  if (midpointMarkers.length) {
+function midpointBetween(from, to) {
+  const rad = Math.PI / 180;
+  const deltaLng = (to.lng - from.lng) * rad;
+  const x = Math.cos(to.lat * rad) * Math.cos(deltaLng);
+  const y = Math.cos(to.lat * rad) * Math.sin(deltaLng);
+  const base = Math.cos(from.lat * rad) + x;
+  return {
+    lat: Math.atan2(Math.sin(from.lat * rad) + Math.sin(to.lat * rad), Math.hypot(base, y)) / rad,
+    lng: from.lng + Math.atan2(y, base) / rad
+  };
+}
+
+function toggleMidpoint() {
+  if (midpointMarker) {
     clearMidpoint();
     renderCards();
     return;
   }
-  const session = myUid;
-  const [from, to] = UIDS.map((uid) => new google.maps.LatLng(pointOf(uid)));
-  const center = google.maps.geometry.spherical.interpolate(from, to, 0.5);
-  const midpointMarker = createMarker(center, "place", "Midpoint");
-  midpointMarkers = [midpointMarker];
+  const center = midpointBetween(...UIDS.map(pointOf));
+  midpointMarker = createMarker(center, "place", "Midpoint");
   $("midpoint").textContent = "Clear midpoint";
-  map.panTo(center);
-  map.setZoom(14);
-  setMessage("places", "Finding places nearby…");
-  const isCurrent = () => myUid === session && midpointMarkers[0] === midpointMarker;
-  try {
-    const { places } = await google.maps.places.Place.searchNearby({
-      fields: ["displayName", "location"],
-      locationRestriction: { center, radius: 1500 },
-      includedPrimaryTypes: ["restaurant", "cafe"],
-      maxResultCount: 5
-    });
-    if (!isCurrent()) return;
-    midpointMarkers.push(...places.map((place) => createMarker(place.location, "place", place.displayName)));
-    setMessage("places", places.length ? "" : "No restaurants or cafes near the midpoint.");
-  } catch {
-    if (isCurrent()) setMessage("places", "Nearby places are unavailable.");
-  }
+  map.setView(center, 14);
 }
 
 $("login").addEventListener("submit", async (event) => {
