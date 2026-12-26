@@ -7,13 +7,13 @@ mkdir -p "$DIR/public"
 cd "$DIR"
 
 echo "Installing the Firebase CLI (about a minute)..."
-npm install --prefix "$DIR/.tools" --no-audit --no-fund --loglevel=error firebase-tools@13
+npm install --prefix "$DIR/.tools" --no-audit --no-fund --loglevel=error --omit=optional --ignore-scripts firebase-tools@13
 firebase="$DIR/.tools/node_modules/.bin/firebase"
 
 "$firebase" login --no-localhost
 "$firebase" projects:list
 read -rp "Project ID (from the list above): " project
-read -rp "Google Maps API key: " MAPS_KEY
+[ -n "${MAPS_KEY:-}" ] || read -rp "Google Maps API key: " MAPS_KEY
 read -rp "Realtime Database URL (press Enter to detect it): " DATABASE_URL
 export MAPS_KEY DATABASE_URL
 
