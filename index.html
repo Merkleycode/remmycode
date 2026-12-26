@@ -285,7 +285,11 @@ async function ensureMap() {
   }
 }
 
-window.gm_authFailure = () => setMessage("map", "Google Maps rejected the API key.");
+window.gm_authFailure = () => {
+  map = null;
+  renderCards();
+  setMessage("map", "Google Maps rejected the API key.");
+};
 
 async function publish(position) {
   if (!myUid) return;
@@ -348,8 +352,8 @@ function startSession(user) {
     unsubscribers.push(onValue(ref(database, `locations/${PAIR_ID}/${uid}`), (snapshot) => {
       if (!snapshot.exists()) return;
       locations[uid] = snapshot.val();
-      renderMarkers();
       renderCards();
+      renderMarkers();
     }, () => setMessage("data", "Locations could not be loaded.")));
   }
 
